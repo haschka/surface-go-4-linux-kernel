@@ -1,0 +1,35 @@
+From 203000c498dfce1456d8d29ebef75a5243b4bd3d Mon Sep 17 00:00:00 2001
+From: haschka <haschka@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 12:51:30 +0100
+Subject: [PATCH 10/12] media: ipu6: isys: Fix the one-lane PHY setup of CSI
+ port 0
+
+The x1 table for PHY port 1 (CSI port 0) writes 0x5d060100 to register
+0xaa8. With it the receiver never sees a one-lane sensor: no frames and
+no error reports. The x2 table of the same port and all matching tables
+in the Windows driver use 0x7a01010a.
+
+On a Surface Go 4 (ADL-N, OV7251 on CSI port 0) changing this single
+value makes the receiver detect the sensor.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/media/pci/intel/ipu6/ipu6-isys-mcd-phy.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/drivers/media/pci/intel/ipu6/ipu6-isys-mcd-phy.c b/drivers/media/pci/intel/ipu6/ipu6-isys-mcd-phy.c
+index 71aa500..e72c4cf 100644
+--- a/drivers/media/pci/intel/ipu6/ipu6-isys-mcd-phy.c
++++ b/drivers/media/pci/intel/ipu6/ipu6-isys-mcd-phy.c
+@@ -164,7 +164,7 @@ static const struct phy_reg x1_port1_config_regs[] = {
+ 	{0x00000a94, 0xc91030fa},
+ 	{0x00000a80, 0x5a166ed0},
+ 	{0x00000a90, 0x10a0540b},
+-	{0x00000aa8, 0x5d060100},
++	{0x00000aa8, 0x7a01010a},
+ 	{0x00000b00, 0xef053460},
+ 	{0x00000b10, 0xa030101c},
+ 	{0x00000b38, 0xdf808444},
+-- 
+2.56.1
+

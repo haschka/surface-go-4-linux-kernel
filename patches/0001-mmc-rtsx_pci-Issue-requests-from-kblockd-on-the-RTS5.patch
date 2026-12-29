@@ -1,0 +1,132 @@
+From 7675284ef5068b98bfb63f71f9e36d389a6d863f Mon Sep 17 00:00:00 2001
+From: haschka <haschka@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 11:37:12 +0100
+Subject: [PATCH 01/12] mmc: rtsx_pci: Issue requests from kblockd on the RTS522A
+
+Since commit 65a558f66c30 ("block: Improve performance for
+BLK_MQ_F_BLOCKING drivers") requests are dispatched from the submitting
+task. On the Surface Go 2 and Surface Go 4 the SD card behind the
+RTS522A then stalls after some minutes of I/O ("mmc0: error -95 doing
+runtime resume"), found by bisection.
+
+Add a per-queue flag that restores dispatch from kblockd and set it for
+this reader only, instead of reverting the commit for every blocking
+driver. rtsx_pci_sdmmc.async_dispatch=0/1 overrides the default.
+
+Link: https://bugzilla.kernel.org/show_bug.cgi?id=218821
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ block/blk-mq-debugfs.c            |  1 +
+ block/blk-mq.c                    |  3 +++
+ drivers/mmc/core/queue.c          |  2 ++
+ drivers/mmc/host/rtsx_pci_sdmmc.c | 14 ++++++++++++++
+ include/linux/blk-mq.h            |  9 ++++++++-
+ include/linux/mmc/host.h          |  1 +
+ 6 files changed, 29 insertions(+), 1 deletion(-)
+
+diff --git a/block/blk-mq-debugfs.c b/block/blk-mq-debugfs.c
+index 6754d8f..6244ae9 100644
+--- a/block/blk-mq-debugfs.c
++++ b/block/blk-mq-debugfs.c
+@@ -189,6 +189,7 @@ static const char *const hctx_flag_name[] = {
+ 	HCTX_FLAG_NAME(BLOCKING),
+ 	HCTX_FLAG_NAME(TAG_RR),
+ 	HCTX_FLAG_NAME(NO_SCHED_BY_DEFAULT),
++	HCTX_FLAG_NAME(ASYNC_RUN),
+ };
+ #undef HCTX_FLAG_NAME
+ 
+diff --git a/block/blk-mq.c b/block/blk-mq.c
+index 54ccfc4..f5ae9da 100644
+--- a/block/blk-mq.c
++++ b/block/blk-mq.c
+@@ -2351,6 +2351,9 @@ void blk_mq_run_hw_queue(struct blk_mq_hw_ctx *hctx, bool async)
+ 	 */
+ 	WARN_ON_ONCE(!async && in_interrupt());
+ 
++	if (hctx->flags & BLK_MQ_F_ASYNC_RUN)
++		async = true;
++
+ 	might_sleep_if(!async && hctx->flags & BLK_MQ_F_BLOCKING);
+ 
+ 	need_run = blk_mq_hw_queue_need_run(hctx);
+diff --git a/drivers/mmc/core/queue.c b/drivers/mmc/core/queue.c
+index 98374a0..7ee50d1 100644
+--- a/drivers/mmc/core/queue.c
++++ b/drivers/mmc/core/queue.c
+@@ -455,6 +455,8 @@ struct gendisk *mmc_init_queue(struct mmc_queue *mq, struct mmc_card *card,
+ 		mq->tag_set.queue_depth = MMC_QUEUE_DEPTH;
+ 	mq->tag_set.numa_node = NUMA_NO_NODE;
+ 	mq->tag_set.flags = BLK_MQ_F_BLOCKING;
++	if (host->caps2 & MMC_CAP2_ASYNC_DISPATCH)
++		mq->tag_set.flags |= BLK_MQ_F_ASYNC_RUN;
+ 	mq->tag_set.nr_hw_queues = 1;
+ 	mq->tag_set.cmd_size = sizeof(struct mmc_queue_req);
+ 	mq->tag_set.driver_data = mq;
+diff --git a/drivers/mmc/host/rtsx_pci_sdmmc.c b/drivers/mmc/host/rtsx_pci_sdmmc.c
+index d25d4cb..3e3cf9d 100644
+--- a/drivers/mmc/host/rtsx_pci_sdmmc.c
++++ b/drivers/mmc/host/rtsx_pci_sdmmc.c
+@@ -1410,6 +1410,17 @@ static void init_extra_caps(struct realtek_pci_sdmmc *host)
+ 		mmc->caps2 |= MMC_CAP2_SD_EXP | MMC_CAP2_SD_EXP_1_2V;
+ }
+ 
++/*
++ * Since commit 65a558f66c30 ("block: Improve performance for BLK_MQ_F_BLOCKING
++ * drivers") requests are issued from the submitting task. On the RTS522A of the
++ * Surface Go family the card then stops responding after some minutes of I/O
++ * ("mmc0: error -95 doing runtime resume").
++ */
++static int async_dispatch = -1;
++module_param(async_dispatch, int, 0444);
++MODULE_PARM_DESC(async_dispatch,
++		 "Issue requests from kblockd (-1 auto: RTS522A only, 0 off, 1 on)");
++
+ static void realtek_init_host(struct realtek_pci_sdmmc *host)
+ {
+ 	struct mmc_host *mmc = host->mmc;
+@@ -1430,6 +1441,9 @@ static void realtek_init_host(struct realtek_pci_sdmmc *host)
+ 	    pcr->pci->subsystem_vendor == PCI_VENDOR_ID_LENOVO &&
+ 	    pcr->pci->subsystem_device == 0x504a)
+ 		mmc->caps2 |= MMC_CAP2_NO_WRITE_PROTECT;
++	if (async_dispatch > 0 ||
++	    (async_dispatch < 0 && pcr->pci->device == 0x522a))
++		mmc->caps2 |= MMC_CAP2_ASYNC_DISPATCH;
+ 	mmc->max_current_330 = 400;
+ 	mmc->max_current_180 = 800;
+ 	mmc->ops = &realtek_pci_sdmmc_ops;
+diff --git a/include/linux/blk-mq.h b/include/linux/blk-mq.h
+index 3c96678..878d426 100644
+--- a/include/linux/blk-mq.h
++++ b/include/linux/blk-mq.h
+@@ -712,7 +712,14 @@ enum {
+ 	 */
+ 	BLK_MQ_F_NO_SCHED_BY_DEFAULT	= 1 << 6,
+ 
+-	BLK_MQ_F_MAX = 1 << 7,
++	/*
++	 * Always run the hardware queue from kblockd instead of from the
++	 * context that submits the I/O. Only meaningful for drivers that also
++	 * set BLK_MQ_F_BLOCKING.
++	 */
++	BLK_MQ_F_ASYNC_RUN	= 1 << 7,
++
++	BLK_MQ_F_MAX = 1 << 8,
+ };
+ 
+ #define BLK_MQ_MAX_DEPTH	(10240)
+diff --git a/include/linux/mmc/host.h b/include/linux/mmc/host.h
+index 032c018..1f05623 100644
+--- a/include/linux/mmc/host.h
++++ b/include/linux/mmc/host.h
+@@ -465,6 +465,7 @@ struct mmc_host {
+ #endif
+ #define MMC_CAP2_ALT_GPT_TEGRA	(1 << 28)	/* Host with eMMC that has GPT entry at a non-standard location */
+ #define MMC_CAP2_CRYPTO_NO_REPROG (1 << 29)	/* Host handles inline crypto key reprogramming */
++#define MMC_CAP2_ASYNC_DISPATCH	(1 << 30)	/* Issue block requests from kblockd only */
+ 
+ 	bool			uhs2_sd_tran;	/* UHS-II flag for SD_TRAN state */
+ 	bool			uhs2_app_cmd;	/* UHS-II flag for APP command */
+-- 
+2.56.1
+

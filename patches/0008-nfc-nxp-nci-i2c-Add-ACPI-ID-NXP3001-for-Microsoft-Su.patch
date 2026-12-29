@@ -1,0 +1,30 @@
+From d9139551ffffd6e85ffab044f6e5fa59831426f7 Mon Sep 17 00:00:00 2001
+From: haschka <haschka@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 11:37:45 +0100
+Subject: [PATCH 08/12] nfc: nxp-nci: i2c: Add ACPI ID NXP3001 for Microsoft
+ Surface Go 4
+
+The Surface Go 4 (for Business) carries an NXP PN548 (NPC300) NFC
+controller on the PCH I2C bus (\_SB_.PC00.I2C1.NFC1), exposed as ACPI
+device NXP3001. Add the missing ID so the nxp-nci I2C driver binds.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/nfc/nxp-nci/i2c.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/drivers/nfc/nxp-nci/i2c.c b/drivers/nfc/nxp-nci/i2c.c
+index 9eec67c..a35062c 100644
+--- a/drivers/nfc/nxp-nci/i2c.c
++++ b/drivers/nfc/nxp-nci/i2c.c
+@@ -365,6 +365,7 @@ MODULE_DEVICE_TABLE(of, of_nxp_nci_i2c_match);
+ static const struct acpi_device_id acpi_id[] = {
+ 	{ .id = "NXP1001" },
+ 	{ .id = "NXP1002" },
++	{ .id = "NXP3001" },
+ 	{ .id = "NXP7471" },
+ 	{ }
+ };
+-- 
+2.56.1
+

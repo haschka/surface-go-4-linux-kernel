@@ -1,0 +1,183 @@
+From f7c87393c0f9a95e60c184afec02303feb4144cc Mon Sep 17 00:00:00 2001
+From: haschka <haschka@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 11:57:14 +0100
+Subject: [PATCH 09/12] media: i2c: ov7251: Limit the IR LED to 10% average
+ on-time
+
+The strobe pulse follows the exposure time and is capped at 776 lines,
+which is up to 23% average on-time at 30 fps and 48% at 90 fps with the
+alternate-frame pattern, and twice that when lighting every frame. The
+ratings of the LED are unknown and its light is invisible.
+
+Cap the pulse at 1/5 of the frame length, which with the
+alternate-frame pattern is 10% on average at any frame rate and
+exposure, and update it when VBLANK changes. Drop the
+surface_ir_pattern parameter, sample surface_ir_strobe once per stream
+and disable the STROBE output when the stream stops.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/media/i2c/ov7251.c | 84 +++++++++++++++++++++++---------------
+ 1 file changed, 52 insertions(+), 32 deletions(-)
+
+diff --git a/drivers/media/i2c/ov7251.c b/drivers/media/i2c/ov7251.c
+index 14f3eb6..5dde66b 100644
+--- a/drivers/media/i2c/ov7251.c
++++ b/drivers/media/i2c/ov7251.c
+@@ -157,6 +157,7 @@ struct ov7251 {
+ 
+ 	struct mutex lock; /* lock to protect power state, ctrls and mode */
+ 	bool power_on;
++	bool ir_strobe;
+ 
+ 	struct gpio_desc *enable_gpio;
+ };
+@@ -269,6 +270,25 @@ static const struct dmi_system_id ov7251_surface_ir_strobe_dmi_ids[] = {
+ 	{}
+ };
+ 
++/*
++ * The strobe pulse (0x3b8c-0x3b8f, in lines) follows the exposure time, but is
++ * limited to a fraction of the frame length so that neither long exposures nor
++ * high frame rates can overdrive the LED: it is invisible, close to the user's
++ * eyes, and its ratings are unknown. The pattern lights every other frame, so
++ * a pulse of 1/5 of a frame is an average on-time of at most 10%.
++ */
++#define OV7251_STROBE_MIN_LINES		52
++#define OV7251_STROBE_MAX_LINES		776
++#define OV7251_STROBE_FRAME_DIV		5
++
++static u32 ov7251_strobe_lines(u32 exposure, u32 vts)
++{
++	u32 lines = clamp_t(u32, exposure, OV7251_STROBE_MIN_LINES,
++			    OV7251_STROBE_MAX_LINES);
++
++	return min_t(u32, lines, vts / OV7251_STROBE_FRAME_DIV);
++}
++
+ static const struct reg_value ov7251_surface_ir_strobe_regs[] = {
+ 	{ 0x3005, 0x08 },
+ 	{ 0x3016, 0x10 },
+@@ -280,23 +300,13 @@ static const struct reg_value ov7251_surface_ir_strobe_regs[] = {
+ 	{ 0x3664, 0xf0 },
+ 	{ 0x3b81, 0xaa },
+ 	{ 0x3b8b, 0x00 },
+-	{ 0x3b8e, 0x03 },
+-	{ 0x3b8f, 0x08 },
++	{ 0x3b8c, 0x00 },
++	{ 0x3b8d, 0x00 },
++	{ 0x3b8e, 0x00 },	/* minimum pulse until the controls are set */
++	{ 0x3b8f, OV7251_STROBE_MIN_LINES },
+ 	{ 0x3b96, 0xc0 },
+ };
+ 
+-/*
+- * Strobe pattern (0x3b81): 0xaa lights alternate frames, 0xff every frame.
+- * The strobe pulse follows the exposure time (0x3b8c-0x3b8f, in lines),
+- * clamped to the range the Surface uses.
+- */
+-static int surface_ir_pattern = 0xaa;
+-module_param(surface_ir_pattern, int, 0644);
+-MODULE_PARM_DESC(surface_ir_pattern, "IR strobe pattern 0x3b81 (0xaa alternate frames, 0xff every frame)");
+-
+-#define OV7251_STROBE_MIN_LINES		52
+-#define OV7251_STROBE_MAX_LINES		776
+-
+ static bool ov7251_use_surface_ir_strobe(void)
+ {
+ 	if (surface_ir_strobe >= 0)
+@@ -936,28 +946,29 @@ static int ov7251_set_exposure(struct ov7251 *ov7251, s32 exposure)
+ {
+ 	u16 reg;
+ 	u8 val[3];
+-	s32 strobe;
+-	int ret;
+ 
+ 	reg = OV7251_AEC_EXPO_0;
+ 	val[0] = (exposure & 0xf000) >> 12; /* goes to OV7251_AEC_EXPO_0 */
+ 	val[1] = (exposure & 0x0ff0) >> 4;  /* goes to OV7251_AEC_EXPO_1 */
+ 	val[2] = (exposure & 0x000f) << 4;  /* goes to OV7251_AEC_EXPO_2 */
+ 
+-	ret = ov7251_write_seq_regs(ov7251, reg, val, 3);
+-	if (ret < 0 || !ov7251_use_surface_ir_strobe())
+-		return ret;
++	return ov7251_write_seq_regs(ov7251, reg, val, 3);
++}
+ 
+-	strobe = clamp_t(s32, exposure, OV7251_STROBE_MIN_LINES,
+-			 OV7251_STROBE_MAX_LINES);
+-	val[0] = 0;
+-	val[1] = 0;
+-	val[2] = strobe >> 8;
+-	ret = ov7251_write_seq_regs(ov7251, 0x3b8c, val, 3);
+-	if (ret < 0)
+-		return ret;
++static int ov7251_set_strobe(struct ov7251 *ov7251, s32 exposure, s32 vblank)
++{
++	u32 lines;
++	u8 val[2];
++
++	if (!ov7251->ir_strobe)
++		return 0;
++
++	lines = ov7251_strobe_lines(exposure,
++				    ov7251->current_mode->height + vblank);
++	val[0] = lines >> 8;
++	val[1] = lines & 0xff;
+ 
+-	return ov7251_write_reg(ov7251, 0x3b8f, strobe & 0xff);
++	return ov7251_write_seq_regs(ov7251, 0x3b8e, val, 2);
+ }
+ 
+ static int ov7251_set_gain(struct ov7251 *ov7251, s32 gain)
+@@ -1137,6 +1148,9 @@ static int ov7251_s_ctrl(struct v4l2_ctrl *ctrl)
+ 	switch (ctrl->id) {
+ 	case V4L2_CID_EXPOSURE:
+ 		ret = ov7251_set_exposure(ov7251, ctrl->val);
++		if (!ret)
++			ret = ov7251_set_strobe(ov7251, ctrl->val,
++						ov7251->vblank->cur.val);
+ 		break;
+ 	case V4L2_CID_GAIN:
+ 		ret = ov7251_set_gain(ov7251, ctrl->val);
+@@ -1152,6 +1166,10 @@ static int ov7251_s_ctrl(struct v4l2_ctrl *ctrl)
+ 		break;
+ 	case V4L2_CID_VBLANK:
+ 		ret = ov7251_vts_configure(ov7251, ctrl->val);
++		if (!ret)
++			ret = ov7251_set_strobe(ov7251,
++						ov7251->exposure->cur.val,
++						ctrl->val);
+ 		break;
+ 	default:
+ 		ret = -EINVAL;
+@@ -1450,13 +1468,12 @@ static int ov7251_s_stream(struct v4l2_subdev *subdev, int enable)
+ 				ov7251->current_mode->height);
+ 			goto err_power_down;
+ 		}
+-		if (ov7251_use_surface_ir_strobe()) {
++		/* Sampled once so that the limit holds for the whole stream */
++		ov7251->ir_strobe = ov7251_use_surface_ir_strobe();
++		if (ov7251->ir_strobe) {
+ 			ret = ov7251_set_register_array(ov7251,
+ 					ov7251_surface_ir_strobe_regs,
+ 					ARRAY_SIZE(ov7251_surface_ir_strobe_regs));
+-			if (!ret)
+-				ret = ov7251_write_reg(ov7251, 0x3b81,
+-						       surface_ir_pattern & 0xff);
+ 			if (ret < 0) {
+ 				dev_err(ov7251->dev, "could not set IR strobe\n");
+ 				goto err_power_down;
+@@ -1474,6 +1491,9 @@ static int ov7251_s_stream(struct v4l2_subdev *subdev, int enable)
+ 	} else {
+ 		ret = ov7251_write_reg(ov7251, OV7251_SC_MODE_SELECT,
+ 				       OV7251_SC_MODE_SELECT_SW_STANDBY);
++		/* Disable the STROBE output, the LED must not stay lit */
++		if (ov7251->ir_strobe)
++			ov7251_write_reg(ov7251, 0x3005, 0x00);
+ 		pm_runtime_put(ov7251->dev);
+ 	}
+ 
+-- 
+2.56.1
+

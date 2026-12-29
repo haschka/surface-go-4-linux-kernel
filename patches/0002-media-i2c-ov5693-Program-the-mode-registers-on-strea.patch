@@ -1,0 +1,45 @@
+From ebd8b93493607c48aafd1f91ed65c325d35e8c6e Mon Sep 17 00:00:00 2001
+From: Marco Ziliani <rylos78@gmail.com>
+Date: Thu, 15 Oct 2026 22:04:29 +0200
+Subject: [PATCH 02/12] media: i2c: ov5693: Program the mode registers on stream
+ start
+
+Same issue as ov8865: the mode registers are only written on runtime PM
+resume, so a format change on a sensor that stays powered never reaches
+the chip. Program the mode before the controls on every stream start.
+
+Tested-by: Chris Simpson <chris@nilk.net> # Surface Pro 9 (IPU6)
+Tested-by: Firas Sharary <29305778+T-Caster@users.noreply.github.com> # Surface Pro 7+ (IPU6)
+Signed-off-by: Marco Ziliani <rylos78@gmail.com>
+Patchset: cameras
+---
+ drivers/media/i2c/ov5693.c | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+diff --git a/drivers/media/i2c/ov5693.c b/drivers/media/i2c/ov5693.c
+index 496c3cb..a378bee 100644
+--- a/drivers/media/i2c/ov5693.c
++++ b/drivers/media/i2c/ov5693.c
+@@ -1000,6 +1000,19 @@ static int ov5693_s_stream(struct v4l2_subdev *sd, int enable)
+ 			return ret;
+ 
+ 		mutex_lock(&ov5693->lock);
++
++		/*
++		 * Same as ov8865: the mode registers are only written on
++		 * runtime PM resume, so a format change on a sensor that stays
++		 * powered never reaches the chip. Program the mode first, then
++		 * the controls, so the mode registers don't clobber them.
++		 */
++		ret = ov5693_mode_configure(ov5693);
++		if (ret) {
++			mutex_unlock(&ov5693->lock);
++			goto err_power_down;
++		}
++
+ 		ret = __v4l2_ctrl_handler_setup(&ov5693->ctrls.handler);
+ 		if (ret) {
+ 			mutex_unlock(&ov5693->lock);
+-- 
+2.56.1
+

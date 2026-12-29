@@ -1,0 +1,31 @@
+From 5a371c8e65410d48976183c21bad154cf6c34363 Mon Sep 17 00:00:00 2001
+From: Marco Ziliani <rylos78@gmail.com>
+Date: Fri, 16 Oct 2026 10:05:05 +0200
+Subject: [PATCH 04/12] media: i2c: ov8865: Fix the VTS high byte mask
+
+Signed-off-by: Marco Ziliani <rylos78@gmail.com>
+Patchset: cameras
+---
+ drivers/media/i2c/ov8865.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/media/i2c/ov8865.c b/drivers/media/i2c/ov8865.c
+index c7dc97b..4b3839a 100644
+--- a/drivers/media/i2c/ov8865.c
++++ b/drivers/media/i2c/ov8865.c
+@@ -180,10 +180,10 @@
+ #define OV8865_HTS_L_REG			0x380d
+ #define OV8865_HTS_L(v)				((v) & GENMASK(7, 0))
+ #define OV8865_VTS_H_REG			0x380e
+-#define OV8865_VTS_H(v)				(((v) & GENMASK(11, 8)) >> 8)
++#define OV8865_VTS_H(v)				(((v) & GENMASK(14, 8)) >> 8)
+ #define OV8865_VTS_L_REG			0x380f
+ #define OV8865_VTS_L(v)				((v) & GENMASK(7, 0))
+-#define OV8865_TIMING_MAX_VTS			0xffff
++#define OV8865_TIMING_MAX_VTS			0x7fff
+ #define OV8865_TIMING_MIN_VTS			0x04
+ #define OV8865_OFFSET_X_H_REG			0x3810
+ #define OV8865_OFFSET_X_H(v)			(((v) & GENMASK(15, 8)) >> 8)
+-- 
+2.56.1
+

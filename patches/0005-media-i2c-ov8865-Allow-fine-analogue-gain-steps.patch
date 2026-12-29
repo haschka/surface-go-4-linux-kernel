@@ -1,0 +1,29 @@
+From 485a44e4023b489284ea93b49b360ee5f43a698f Mon Sep 17 00:00:00 2001
+From: Marco Ziliani <rylos78@gmail.com>
+Date: Fri, 16 Oct 2026 10:05:24 +0200
+Subject: [PATCH 05/12] media: i2c: ov8865: Allow fine analogue gain steps
+
+Tested-by: Firas Sharary <29305778+T-Caster@users.noreply.github.com> # Surface Pro 7+ (IPU6)
+Tested-by: irishchug <75328733+irishchug@users.noreply.github.com> # Surface Book 2
+Signed-off-by: Marco Ziliani <rylos78@gmail.com>
+Patchset: cameras
+---
+ drivers/media/i2c/ov8865.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/drivers/media/i2c/ov8865.c b/drivers/media/i2c/ov8865.c
+index 4b3839a..c53603f 100644
+--- a/drivers/media/i2c/ov8865.c
++++ b/drivers/media/i2c/ov8865.c
+@@ -2528,7 +2528,7 @@ static int ov8865_ctrls_init(struct ov8865_sensor *sensor)
+ 
+ 	/* Gain */
+ 
+-	v4l2_ctrl_new_std(handler, ops, V4L2_CID_ANALOGUE_GAIN, 128, 2048, 128,
++	v4l2_ctrl_new_std(handler, ops, V4L2_CID_ANALOGUE_GAIN, 128, 2048, 1,
+ 			  128);
+ 
+ 	/* White Balance */
+-- 
+2.56.1
+
